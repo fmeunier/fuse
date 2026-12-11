@@ -29,7 +29,6 @@
 #include <string.h>
 
 #include "debugger/debugger.h"
-#include "ide.h"
 #include "infrastructure/startup_manager.h"
 #include "machine.h"
 #include "module.h"
@@ -39,6 +38,7 @@
 #include "unittests/helpers.h"
 #include "divmmc.h"
 #include "divxxx.h"
+#include "xxxmmc.h"
 
 /* Private function prototypes */
 
@@ -68,11 +68,8 @@ static const periph_t divmmc_periph = {
 
 static divxxx_t *divmmc_state;
 
-/* The card inserted into the DivMMC. For now, we emulate only one card. */
-static libspectrum_mmc_card *card;
-
-/* The card currently selected via the "card select" call */
-static libspectrum_mmc_card *current_card;
+/* The MMC card handling state */
+static xxxmmc_t *mmc_state;
 
 /* *Our* DivMMC has 128 Kb of RAM */
 #define DIVMMC_PAGES 16
@@ -104,25 +101,26 @@ static const char * const control_register_detail_string = "control";
 /* Eject menu item */
 static const ui_menu_item eject_menu_item = UI_MENU_ITEM_MEDIA_IDE_DIVMMC_EJECT;
 
-/* Housekeeping functions */
+int
+divmmc_backing_attached( void )
+{
+  return xxxmmc_backing_attached( mmc_state );
+}
+
+int
+divmmc_has_dirty_media( void )
+{
+  return xxxmmc_has_dirty_media( mmc_state );
+}
 
 static int
 divmmc_init( void *context )
 {
-  card = libspectrum_mmc_alloc();
+  int error;
 
-  ui_menu_activate( eject_menu_item, 0 );
-
-  if( settings_current.divmmc_file ) {
-    int error;
-
-    error =
-      libspectrum_mmc_insert( card, settings_current.divmmc_file );
-    if( error ) return error;
-
-    error = ui_menu_activate( eject_menu_item, 1 );
-    if( error ) return error;
-  }
+  error = xxxmmc_init( &mmc_state, &settings_current.divmmc_file,
+                       eject_menu_item );
+  if( error ) return error;
 
   module_register( &divmmc_module_info );
 
@@ -143,7 +141,7 @@ static void
 divmmc_end( void )
 {
   divxxx_free( divmmc_state );
-  libspectrum_mmc_free( card );
+  xxxmmc_free( mmc_state );
 }
 
 void
@@ -164,67 +162,31 @@ static void
 divmmc_reset( int hard_reset )
 {
   divxxx_reset( divmmc_state, hard_reset );
-  libspectrum_mmc_reset( card );
-}
-
-static int
-dirty_fn_wrapper( void *context )
-{
-  return libspectrum_mmc_dirty( (libspectrum_mmc_card*)context );
-}
-
-static libspectrum_error
-commit_fn_wrapper( void *context )
-{
-  libspectrum_mmc_commit( (libspectrum_mmc_card*)context );
-  return LIBSPECTRUM_ERROR_NONE;
-}
-
-static libspectrum_error
-eject_fn_wrapper( void *context )
-{
-  libspectrum_mmc_eject( (libspectrum_mmc_card*)context );
-  return LIBSPECTRUM_ERROR_NONE;
-}
-
-static int
-mmc_eject( libspectrum_mmc_card *card )
-{
-  return ide_eject_mass_storage( dirty_fn_wrapper, commit_fn_wrapper,
-      eject_fn_wrapper, card,
-      "Card has been modified.\nDo you want to save it?",
-      &settings_current.divmmc_file,
-      eject_menu_item );
+  xxxmmc_reset( mmc_state );
 }
 
 int
 divmmc_insert( const char *filename )
 {
-  int error;
-
-  /* Remove any currently inserted card; abort if we want to keep the current
-     card */
-  if( settings_current.divmmc_file )
-    if( mmc_eject( card ) )
-      return 0;
-
-  settings_set_string( &settings_current.divmmc_file, filename );
-
-  error = libspectrum_mmc_insert( card, filename );
-  if( error ) return error;
-  return ui_menu_activate( eject_menu_item, 1 );
+  return xxxmmc_insert( mmc_state, &settings_current.divmmc_file, filename );
 }
-  
+
 void
 divmmc_commit( void )
 {
-  libspectrum_mmc_commit( card );
+  xxxmmc_commit( mmc_state );
 }
 
 int
 divmmc_eject( void )
 {
-  return mmc_eject( card );
+  return xxxmmc_eject( mmc_state, &settings_current.divmmc_file, NULL );
+}
+
+int
+divmmc_eject_authorized( int save )
+{
+  return xxxmmc_eject_authorized( mmc_state, &settings_current.divmmc_file, save );
 }
 
 /* Port read/writes */
@@ -238,34 +200,19 @@ divmmc_control_write( libspectrum_word port GCC_UNUSED, libspectrum_byte data )
 static void
 divmmc_card_select( libspectrum_word port GCC_UNUSED, libspectrum_byte data )
 {
-  /* D0 = MMC0, D1 = MMC1, active LOW
-     somehow logic prevents enabling both cards at the same time */
-  switch( data & 0x03 ) {
-    case 0x02:
-      current_card = card;
-      break;
-    case 0x01:
-      /* TODO: select second card */
-      current_card = NULL;
-      break;
-    default:
-      current_card = NULL;
-      break;
-  }
+  xxxmmc_card_select( mmc_state, xxxmmc_card_id_decode( data ), 1 );
 }
 
 static libspectrum_byte
 divmmc_mmc_read( libspectrum_word port GCC_UNUSED, libspectrum_byte *attached )
 {
-  *attached = 0xff;
-
-  return current_card ? libspectrum_mmc_read( card ) : 0xff;
+  return xxxmmc_mmc_read( mmc_state, attached );
 }
 
 static void
 divmmc_mmc_write( libspectrum_word port GCC_UNUSED, libspectrum_byte data )
 {
-  if( current_card ) libspectrum_mmc_write( card, data );
+  xxxmmc_mmc_write( mmc_state, data );
 }
 
 void

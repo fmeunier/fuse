@@ -38,6 +38,7 @@
 
 #include "fuse.h"
 #include "ui/ui.h"
+#include "ui/ui_internals.h"
 #include "settings.h"
 
 static int
@@ -65,7 +66,8 @@ aqua_verror( ui_error_level severity, const char *message )
 int
 ui_error_specific( ui_error_level severity, const char *message )
 {
-  if ( !settings_current.full_screen ) {
+  /* Internal tests deliberately exercise error paths and report to stderr. */
+  if( !settings_current.unittests && !settings_current.full_screen ) {
     return aqua_verror( severity, message );
   }
   return 0;

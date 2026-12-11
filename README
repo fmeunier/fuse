@@ -1,5 +1,5 @@
-The Free Unix Spectrum Emulator (Fuse) 1.10.1
-============================================
+The Free Unix Spectrum Emulator (Fuse) 1.10.2
+=============================================
 
 Fuse (the Free Unix Spectrum Emulator) was originally, and somewhat
 unsurprisingly, an emulator of the ZX Spectrum (a popular 1980s home
@@ -51,8 +51,8 @@ Unix, Linux, BSD, etc.
 
 Required:
 
-* X, SDL2 or framebuffer support. If you have GTK, you'll get
-  a (much) nicer user interface under X.
+* For graphical builds, X, SDL2 or framebuffer support. If you have GTK,
+  you'll get a (much) nicer user interface under X.
 * libspectrum: this is available from
   https://fuse-emulator.sourceforge.net/libspectrum.php
 
@@ -61,6 +61,7 @@ Optional:
 * Other libraries will give you some extended functionality:
   * libgcrypt: the ability to digitally sign input recordings (note that
     Fuse requires version 1.1.42 or later).
+  * Lua 5.4 or 5.5: the optional headless Lua automation host (see below)
   * libpng: the ability to save screenshots
   * libxml2: the ability to load and save Fuse's current configuration
   * zlib: support for compressed RZX files
@@ -85,6 +86,30 @@ Building Fuse
 -------------
 
 See the file `INSTALL' for more detailed information.
+
+Runtime assertions are disabled by default (`NDEBUG') so normal builds do not
+pay their execution cost. For development, configure with `--enable-assertions'
+to enable these checks. Changing this option rebuilds the emulator objects.
+Assertion-based unit tests keep their checks enabled in either configuration;
+compile-time static assertions are unaffected.
+
+Headless Lua automation
+-----------------------
+
+Configure with `--with-lua' and run `make' to build `fuse-lua', an optional
+headless host for scripted execution, input, inspection and media operations,
+with JSON results and optional PNG screenshots and synthesized WAV audio.
+This selects headless display, audio and timing services automatically;
+normal builds do not require Lua.
+
+For example, from the source directory:
+
+  mkdir -p /tmp/fuse-evidence
+  ./fuse-lua --script examples/lua/boot.lua --output /tmp/fuse-evidence -- "$PWD/roms"
+
+Use `--script -' to read a script from piped or redirected stdin.
+Without `--script', `fuse-lua' also accepts existing `--automation-*' invocations.
+See `hacking/lua-host.md' for the API, execution limits and script permissions.
 
 Closing comments
 ----------------
@@ -115,4 +140,4 @@ Usenet newsgroup `comp.sys.sinclair' or the World of Spectrum forums
 <http://www.worldofspectrum.org/forums/>.
 
 Philip Kendall <philip-fuse@shadowmagic.org.uk>
-31th October, 2026
+27th November, 2026

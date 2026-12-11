@@ -38,6 +38,7 @@ kempston_mouse, boolean, 0
 mouse_swap_buttons, boolean, 0
 tape_traps, boolean, 1,,, traps, tapetraps
 fastload, boolean, 1
+auto_load, boolean, 1
 detect_loader, boolean, 1
 accelerate_loader, boolean, 1
 slt_traps, boolean, 1,,, slt, slttraps
@@ -110,8 +111,8 @@ joy_kempston, boolean, 0,,, kempston
 joy_keyboard, boolean, 0,,, keyboard
 joystick_1, string, NULL,, 'j'
 joystick_1_output, numeric, 0
-joystick_2_output, numeric, 0
 joystick_keyboard_output, numeric, 0
+joystick_1_invert_y, boolean, 0
 joystick_1_fire_1, numeric, 4096
 joystick_1_fire_2, numeric, 4097
 joystick_1_fire_3, numeric, 4096
@@ -129,6 +130,8 @@ joystick_1_fire_14, numeric, 4096
 joystick_1_fire_15, numeric, 4096
 joystick_2, string, NULL
 joy1_xaxis, numeric, 0,,, joy1x
+joystick_2_output, numeric, 0
+joystick_2_invert_y, boolean, 0
 joystick_2_fire_1, numeric, 4096
 joystick_2_fire_2, numeric, 4097
 joystick_2_fire_3, numeric, 4096

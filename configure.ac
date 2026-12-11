@@ -19,12 +19,12 @@ dnl
 dnl E-mail: philip-fuse@shadowmagic.org.uk
 
 dnl Package version
-m4_define([fuse_version], [1.10.1])
+m4_define([fuse_version], [1.10.2])
 
 dnl Product full version
 m4_define([fuse_major_version], [1])
 m4_define([fuse_minor_version], [10])
-m4_define([fuse_micro_version], [1])
+m4_define([fuse_micro_version], [2])
 m4_define([fuse_nano_version],  [0])
 m4_define([fuse_full_version], [fuse_major_version.fuse_minor_version.fuse_micro_version.fuse_nano_version])
 m4_define([fuse_rc_version], [fuse_major_version,fuse_minor_version,fuse_micro_version,fuse_nano_version])
@@ -110,6 +110,7 @@ AC_PATH_PROG(PERL, perl)
 AC_SUBST(PERL)
 AC_PROG_LEX([noyywrap])
 AC_PROG_YACC
+AM_PROG_AR
 LT_INIT
 
 dnl Check for host specific programs
@@ -159,7 +160,19 @@ if test "$prefix" != "NONE"; then
 fi)
 
 dnl Check that libspectrum is available and that it is new enough
-PKG_CHECK_MODULES([LIBSPECTRUM], [libspectrum >= 1.8.0])
+PKG_CHECK_MODULES([LIBSPECTRUM], [libspectrum >= 1.9.0])
+AC_MSG_CHECKING([for the libspectrum filesystem API])
+fuse_save_CPPFLAGS="$CPPFLAGS"
+fuse_save_LIBS="$LIBS"
+CPPFLAGS="$CPPFLAGS $LIBSPECTRUM_CFLAGS"
+LIBS="$LIBSPECTRUM_LIBS $LIBS"
+AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <libspectrum.h>]], [[
+  int exists;
+  return libspectrum_fs.exists("", &exists);
+]])], [AC_MSG_RESULT([yes])],
+    [AC_MSG_FAILURE([libspectrum with the regular-file filesystem API is required])])
+CPPFLAGS="$fuse_save_CPPFLAGS"
+LIBS="$fuse_save_LIBS"
 
 dnl Check if supplied libspectrum has its own internal GLib replacement
 AC_MSG_CHECKING(whether libspectrum has its own internal GLib replacement)
@@ -204,6 +217,39 @@ AC_COMPILE_IFELSE(
 CPPFLAGS="$ac_save_CPPFLAGS"
 AC_SUBST(LIBSPEC_HAVE_ZLIB)
 
+dnl Optional, intrinsically headless Lua application.
+AC_ARG_WITH([lua],
+  AS_HELP_STRING([--with-lua], [build the headless fuse-lua application]),
+  [lua_host=$withval], [lua_host=no])
+AS_IF([test "$lua_host" != yes && test "$lua_host" != no],
+  [AC_MSG_ERROR([--with-lua accepts yes or no])])
+AC_ARG_VAR([LUA_PKG_CONFIG], [pkg-config module for Lua 5.4 or 5.5])
+AS_IF([test "$lua_host" = yes], [
+  AS_IF([test "$with_gtk" = yes || test "$with_sdl" = yes ||
+         test "$with_win32" = yes || test "$with_fb" = yes ||
+         test "$with_wii" = yes],
+    [AC_MSG_ERROR([the Lua application requires the headless frontend])])
+  AS_IF([test -n "$with_audio_driver" && test "$with_audio_driver" != null &&
+         test "$with_audio_driver" != auto],
+    [AC_MSG_ERROR([the Lua application uses virtual audio, not a device driver])])
+  with_audio_driver=null
+  AS_IF([test -z "$LUA_PKG_CONFIG"], [
+    for module in lua5.5 lua-5.5 lua55 lua5.4 lua-5.4 lua54 lua; do
+      if $PKG_CONFIG --exists "$module >= 5.4 $module < 5.6"; then
+        LUA_PKG_CONFIG=$module
+        break
+      fi
+    done
+  ])
+  AS_IF([test -z "$LUA_PKG_CONFIG"],
+    [AC_MSG_ERROR([Lua 5.4 or 5.5 development files are required for --with-lua])])
+  PKG_CHECK_MODULES([LUA], [$LUA_PKG_CONFIG >= 5.4 $LUA_PKG_CONFIG < 5.6])
+  AC_DEFINE([ENABLE_LUA_HOST], [1], [Build the headless Lua application])
+  AC_DEFINE([UI_NULL], [1], [Defined if null UI is in use])
+  UI=null
+])
+AM_CONDITIONAL([ENABLE_LUA_HOST], [test "$lua_host" = yes])
+
 dnl Select a user interface
 
 dnl Try various UI options; set the `ui' variable when we've got one
@@ -228,6 +274,7 @@ case "$host_os" in
     ;;
 esac
 fi
+if test "$lua_host" = yes; then win32=no; fi
 AC_MSG_RESULT($win32)
 
 if test "$win32" = yes; then
@@ -461,13 +508,14 @@ AM_CONDITIONAL(UI_X, test "$UI" = xlib)
 AM_CONDITIONAL(USE_WIDGET, test x$WIDGET != x)
 AC_SUBST(UI)
 
-dnl Locate common options for widget UIs
-if test -n "$WIDGET"; then
-  OPTIONS_DIR="$WIDGET"
-else
-  OPTIONS_DIR="$UI"
-fi
-AC_SUBST(OPTIONS_DIR)
+dnl Preserve the null frontend's historical default, independently of the
+dnl configured engine capability used by the C sources.
+AC_ARG_ENABLE([internal-tests],
+  AS_HELP_STRING([--enable-internal-tests], [build --unittests support (default: yes for null UI)]),
+  [], [if test "$UI" = null; then enable_internal_tests=yes; else enable_internal_tests=no; fi])
+AS_IF([test "$enable_internal_tests" = yes],
+  [AC_DEFINE([ENABLE_INTERNAL_TESTS], [1], [Build internal unit test support])])
+AM_CONDITIONAL([ENABLE_INTERNAL_TESTS], [test "$enable_internal_tests" = yes])
 
 dnl Check whether to use zlib (the UNIX version is called z, Win32 zdll)
 AC_MSG_CHECKING(whether to use zlib)
@@ -663,48 +711,49 @@ dnl Add the necessary options for the selected audio driver
 dnl
 case $audio_driver in
   sdl)
-    SOUND_LIBADD='sound/sdl2sound.$(OBJEXT)' SOUND_LIBS='' sound_fifo=yes
+    SOUND_LIBADD='sound/sdl2sound.lo' SOUND_LIBS='' sound_fifo=yes
     AC_DEFINE([SOUND_PCM_ADMISSION], 1,
               [Defined for exact PCM production admission])
     use_sdl=$sdl_available
     ;;
   directsound)
-    SOUND_LIBADD='sound/dxsound.$(OBJEXT)' SOUND_LIBS='-ldsound -lole32 -ldxguid'
+    AC_DEFINE([SOUND_DIRECTSOUND], [1], [Use the DirectSound audio backend])
+    SOUND_LIBADD='sound/dxsound.lo' SOUND_LIBS='-ldsound -lole32 -ldxguid'
     AC_DEFINE([DIRECTSOUND_VERSION], 0x0700, [DirectX 7 or higher is required])
     ;;
   win32sound)
-    SOUND_LIBADD='sound/win32sound.$(OBJEXT)' SOUND_LIBS='-lwinmm'
+    SOUND_LIBADD='sound/win32sound.lo' SOUND_LIBS='-lwinmm'
     ;;
   alsa)
-    SOUND_LIBADD='sound/alsasound.$(OBJEXT) sound/alsa_config.$(OBJEXT)' SOUND_LIBS='-lasound'
+    SOUND_LIBADD='sound/alsasound.lo sound/alsa_config.lo' SOUND_LIBS='-lasound'
     AC_DEFINE([SOUND_PCM_ADMISSION], 1,
               [Defined for exact PCM production admission])
     ;;
   libao)
-    SOUND_LIBADD='sound/aosound.$(OBJEXT)' SOUND_LIBS='-lao'
+    SOUND_LIBADD='sound/aosound.lo' SOUND_LIBS='-lao'
     ;;
   solaris | openbsd)
-    SOUND_LIBADD='sound/sunsound.$(OBJEXT)' SOUND_LIBS=''
+    SOUND_LIBADD='sound/sunsound.lo' SOUND_LIBS=''
     ;;
   hpux)
-    SOUND_LIBADD='sound/hpsound.$(OBJEXT)' SOUND_LIBS=''
+    SOUND_LIBADD='sound/hpsound.lo' SOUND_LIBS=''
     ;;
   oss)
-    SOUND_LIBADD='sound/osssound.$(OBJEXT)' SOUND_LIBS=''
+    SOUND_LIBADD='sound/osssound.lo' SOUND_LIBS=''
     ;;
   coreaudio)
-    SOUND_LIBADD='sound/coreaudiosound.$(OBJEXT)' SOUND_LIBS='-framework CoreAudio -framework AudioUnit' sound_fifo=yes
+    SOUND_LIBADD='sound/coreaudiosound.lo' SOUND_LIBS='-framework CoreAudio -framework AudioUnit' sound_fifo=yes
     AC_DEFINE([SOUND_PCM_ADMISSION], 1,
               [Defined for exact PCM production admission])
     ;;
   wii)
-    SOUND_LIBADD='sound/wiisound.$(OBJEXT)' SOUND_LIBS='' sound_fifo=yes
+    SOUND_LIBADD='sound/wiisound.lo' SOUND_LIBS='' sound_fifo=yes
     ;;
   pulseaudio)
-    SOUND_LIBADD='sound/pulsesound.$(OBJEXT)' SOUND_LIBS='-lpulse-simple -lpulse'
+    SOUND_LIBADD='sound/pulsesound.lo' SOUND_LIBS='-lpulse-simple -lpulse'
     ;;
   null)
-    SOUND_LIBADD='sound/nullsound.$(OBJEXT)' SOUND_LIBS=''
+    SOUND_LIBADD='sound/nullsound.lo' SOUND_LIBS=''
     AC_DEFINE([NO_SOUND], 1, [Defined if no sound code is present])
     ;;
 esac
@@ -738,12 +787,21 @@ if test "$sound_fifo" = yes; then
     AC_MSG_ERROR([C11 atomic unsigned int support is required by the audio FIFO])
   ])
   dnl Strange construct used here as += doesn't seem to work on OS X
-  SOUND_LIBADD="$SOUND_LIBADD"' sound/sfifo.$(OBJEXT)'
+  SOUND_LIBADD="$SOUND_LIBADD"' sound/sfifo.lo'
   AC_DEFINE([SOUND_FIFO], 1, [Defined if the sound code uses a fifo])
 fi
 
 AC_SUBST(SOUND_LIBADD)
 AC_SUBST(SOUND_LIBS)
+
+dnl Only backends with explicit support receive subframe PCM submissions.
+dnl Legacy drivers retain their frame-sized delivery and pacing assumptions.
+case $audio_driver in
+  sdl | coreaudio | alsa)
+    AC_DEFINE([SOUND_SUBFRAME_OUTPUT], 1,
+              [Defined for backends supporting subframe PCM delivery])
+    ;;
+esac
 
 dnl Are we supplying the ROMs or relying on another package?
 AC_MSG_CHECKING(where to find the Spectrum ROM images)
@@ -817,6 +875,12 @@ AC_ARG_ENABLE([automation],
   AS_HELP_STRING([--enable-automation],
                  [enable development automation interface]),
   [automation=$enableval], [automation=no])
+if test "$lua_host" = yes; then
+  if test "$enable_automation" = no; then
+    AC_MSG_ERROR([--with-lua requires the shared automation serializers])
+  fi
+  automation=yes
+fi
 if test "$automation" = yes; then
   if test "$zlib" != yes; then
     AC_MSG_ERROR([development automation requires zlib])
@@ -829,13 +893,13 @@ AM_CONDITIONAL([ENABLE_AUTOMATION], [test "$automation" = yes])
 dnl Work out which timer routines to use
 AC_MSG_CHECKING(which timer routines to use)
 if test "$automation" = yes; then
-  TIMER_LIBADD='timer/null.$(OBJEXT)'
+  TIMER_LIBADD='timer/null.lo'
   AC_MSG_RESULT(conditional virtual timer)
 elif test "$UI" = sdl2; then
-  TIMER_LIBADD='timer/sdl.$(OBJEXT)'
+  TIMER_LIBADD='timer/sdl.lo'
   AC_MSG_RESULT(SDL)
 else
-  TIMER_LIBADD='timer/native.$(OBJEXT)'
+  TIMER_LIBADD='timer/native.lo'
   AC_MSG_RESULT(native)
 fi
 AC_SUBST(TIMER_LIBADD)
@@ -1063,6 +1127,19 @@ if test "$smallmem" = no; then
     AC_DEFINE([HAVE_ENOUGH_MEMORY], 1, [Defined if we've got enough memory to compile z80_ops.c])
 fi
 AC_MSG_RESULT($smallmem)
+
+dnl Runtime assertions are for development, not normal optimized builds.
+AC_MSG_CHECKING([whether runtime assertions are enabled])
+AC_ARG_ENABLE([assertions],
+  [AS_HELP_STRING([--enable-assertions],
+    [enable runtime assertion checks (default: no)])],
+  [], [enable_assertions=no])
+AS_CASE([$enable_assertions],
+  [yes], [CPPFLAGS="$CPPFLAGS -UNDEBUG"],
+  [no], [CPPFLAGS="$CPPFLAGS -DNDEBUG"
+         AC_DEFINE([NDEBUG], [1], [Define to disable runtime assertion checks])],
+  [AC_MSG_ERROR([--enable-assertions accepts only yes or no])])
+AC_MSG_RESULT([$enable_assertions])
 
 dnl Do we want lots of warning messages?
 AC_MSG_CHECKING(whether lots of warnings requested)

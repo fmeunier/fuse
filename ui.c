@@ -35,15 +35,17 @@
 #include "automation/automation.h"
 #endif
 #include "fuse.h"
+#include "fuse-engine.h"
+#include "input.h"
 #include "peripherals/if1.h"
 #include "peripherals/kempmouse.h"
 #include "settings.h"
 #include "tape.h"
+#include "tape_internals.h"
 #include "ui/ui.h"
 #include "ui/ui_internals.h"
 #include "ui/uidisplay.h"
 #include "ui/uimedia.h"
-#include "ui/widget/widget.h"
 
 #define MESSAGE_MAX_LENGTH 256
 
@@ -128,10 +130,16 @@ ui_verror_internal( ui_error_level severity, const char *format, va_list ap,
 
   print_error_to_stderr( severity, message );
 
-  if( console_only ) {
+  if( fuse_host_resources_active() || console_only ) {
 #ifdef ENABLE_AUTOMATION
     automation_diagnostic( severity, message );
 #endif
+    if( fuse_host_resources_active() ) {
+      fuse_diagnostic_level level = FUSE_DIAGNOSTIC_ERROR;
+      if( severity == UI_ERROR_INFO ) level = FUSE_DIAGNOSTIC_INFO;
+      if( severity == UI_ERROR_WARNING ) level = FUSE_DIAGNOSTIC_WARNING;
+      fuse_engine_notify_diagnostic( level, message );
+    }
   } else {
     /* Do any UI-specific bits as well */
     ui_error_specific( severity, message );
@@ -211,7 +219,13 @@ ui_libspectrum_error( libspectrum_error error GCC_UNUSED, const char *format,
   char new_format[ 257 ];
   snprintf( new_format, 256, "libspectrum: %s", format );
 
-  ui_verror( UI_ERROR_ERROR, new_format, ap );
+  /* The raw input count is a diagnostic, not an actionable dialog. The RZX
+     playback layer reports compatibility guidance when appropriate. */
+  if( !strcmp( format, "libspectrum_rzx_playback_frame: wrong number of INs in frame %lu: expected %lu, got %lu" ) ) {
+    ui_verror_internal( UI_ERROR_ERROR, new_format, ap, 1 );
+  } else {
+    ui_verror( UI_ERROR_ERROR, new_format, ap );
+  }
 
   return LIBSPECTRUM_ERROR_NONE;
 }
@@ -229,17 +243,15 @@ static int mouse_grab_suspended = 0;
 void
 ui_mouse_button( int button, int down )
 {
-  int kempston_button = !settings_current.mouse_swap_buttons;
-
   if( !ui_mouse_grabbed && !mouse_grab_suspended ) button = 2;
 
   /* Possibly we'll end up handling _more_ than one mouse interface... */
   switch( button ) {
   case 1:
-    if( ui_mouse_grabbed ) kempmouse_update( 0, 0, kempston_button, down );
+    if( ui_mouse_grabbed ) input_mouse_button_event( INPUT_MOUSE_LEFT, down );
     break;
   case 3:
-    if( ui_mouse_grabbed ) kempmouse_update( 0, 0, !kempston_button, down );
+    if( ui_mouse_grabbed ) input_mouse_button_event( INPUT_MOUSE_RIGHT, down );
     break;
   case 2:
     if( ui_mouse_present && settings_current.kempston_mouse
@@ -273,6 +285,7 @@ ui_mouse_resume( void )
 }
 
 #ifndef UI_COCOA
+/* Cocoa supplies native selectors rather than path-based menu entries. */
 struct menu_item_entries {
   ui_menu_item item;
   const char *string1;
@@ -783,14 +796,14 @@ ui_menu_activate( ui_menu_item item, int active )
   ui_error( UI_ERROR_ERROR, "ui_menu_activate: unknown item %d", item );
   return 1;
 }
-#endif /* !UI_COCOA */
+#endif
 
 void
 ui_menu_disk_update( void )
 {
   int drives_avail;
 
-  drives_avail = ui_media_drive_any_available();
+  drives_avail = disk_drive_any_available();
 
   /* Set the disk menu items and statusbar appropriately */
 
@@ -806,38 +819,95 @@ ui_menu_disk_update( void )
   ui_media_drive_update_parent_menus();
 }
 
-#ifdef USE_WIDGET
+/* Synchronous legacy adapter. It also runs inside tape replacement, where
+   the guarded host entry points cannot be called again. */
 int
-ui_widget_init( void )
+ui_tape_close( void )
 {
-    return widget_init();
-}
+  fuse_media_decision_id request;
+  fuse_host_operation_result result;
+  int error;
+#ifndef UI_COCOA
+  char *filename;
+#endif
 
-int
-ui_widget_end( void )
-{
-    return widget_end();
-}
+  error = tape_prepare_eject( &request );
+  if( error ) return error;
+  if( !request ) return tape_finish_eject();
+
+  switch( ui_confirm_save( "Tape has been modified.\nDo you want to save it?" ) ) {
+  case UI_CONFIRM_SAVE_SAVE:
+#ifdef UI_COCOA
+    /* Keep the native tape formats and synchronous chooser. A failed write
+       must not discard the outgoing tape, even if the chooser returned OK. */
+    error = ui_tape_write();
+    tape_invalidate_eject_request();
+    if( error || tape_modified ) return 1;
+    return tape_finish_eject();
 #else
+    fuse_emulation_pause();
+    filename = ui_get_save_filename( "Fuse - Write Tape" );
+    result = tape_resolve_eject( request, filename ? FUSE_MEDIA_DECISION_SAVE :
+                                FUSE_MEDIA_DECISION_CANCEL, filename, &error );
+    libspectrum_free( filename );
+    fuse_emulation_unpause();
+    break;
+#endif
+  case UI_CONFIRM_SAVE_DONTSAVE:
+    result = tape_resolve_eject( request, FUSE_MEDIA_DECISION_DISCARD, NULL, &error );
+    break;
+  case UI_CONFIRM_SAVE_CANCEL:
+  default:
+    result = tape_resolve_eject( request, FUSE_MEDIA_DECISION_CANCEL, NULL, &error );
+    break;
+  }
+  if( result != FUSE_HOST_OPERATION_OK ) return error ? error : 1;
+  return tape_finish_eject();
+}
+
+#ifndef UI_COCOA
+/* The Cocoa adapter owns its format-specific tape and Microdrive panels. */
 int
-ui_widget_init( void )
+ui_tape_write( void )
 {
-    return 0;
+  char *filename;
+  int error;
+
+  fuse_emulation_pause();
+
+  filename = ui_get_save_filename( "Fuse - Write Tape" );
+  if( !filename ) { fuse_emulation_unpause(); return 1; }
+
+  error = tape_write( filename );
+
+  libspectrum_free( filename );
+
+  fuse_emulation_unpause();
+
+  return error;
 }
 
 int
-ui_widget_end( void )
+ui_mdr_write( int which, int saveas )
 {
-    return 0;
-}
+  int err;
+  char *filename = NULL, title[80];
 
-void
-ui_popup_menu( int native_key )
-{
-}
+  fuse_emulation_pause();
 
-void
-ui_widget_keyhandler( int native_key )
-{
+  snprintf( title, 80, "Fuse - Write Microdrive Cartridge %i", which + 1 );
+
+  if( saveas ) {
+    filename = ui_get_save_filename( title );
+    if( !filename ) { fuse_emulation_unpause(); return 1; }
+  }
+
+  err = if1_mdr_write( which, filename );
+
+  if( saveas ) libspectrum_free( filename );
+
+  fuse_emulation_unpause();
+
+  return err;
 }
-#endif                          /* #ifndef USE_WIDGET */
+#endif

@@ -26,6 +26,9 @@ use strict;
 
 use Fuse;
 
+my $runtime_options_path = splice @ARGV, 1, 1;
+$runtime_options_path ||= 'ui/options.dat';
+
 sub hashline ($) { '#line ', $_[0] + 1, '"', __FILE__, "\"\n" }
 
 my %options;
@@ -112,6 +115,7 @@ print << 'CODE';
 /* The current settings of options, etc */
 #include "utils.h"
 settings_info settings_current;
+static int settings_current_owned;
 
 /* The default settings of options, etc */
 settings_info settings_default = {
@@ -136,7 +140,7 @@ print << 'CODE';
 static int settings_command_line( settings_info *settings, int *first_arg,
 				  int argc, char **argv );
 
-static void settings_copy_internal( settings_info *dest, settings_info *src );
+static void settings_copy_internal( settings_info *dest, const settings_info *src );
 
 /* Empty Cocoa ROM fields select the default; do not pass NULL ROM paths
    into the core. Other optional string settings retain their own semantics. */
@@ -146,13 +150,20 @@ settings_rom_path_value( NSString *path, const char *default_path )
   return [path length] ? [path UTF8String] : default_path;
 }
 
+void
+settings_init_defaults( void )
+{
+  settings_current_owned = 1;
+  settings_defaults( &settings_current );
+}
+
 /* Called on emulator startup */
 int
 settings_init( int *first_arg, int argc, char **argv )
 {
   int error;
 
-  settings_defaults( &settings_current );
+  settings_init_defaults();
 
 #ifdef ENABLE_AUTOMATION
   if( !automation_options_present( argc, argv ) )
@@ -555,9 +566,12 @@ print << 'CODE';
 
 /* Copy one settings object to another */
 static void
-settings_copy_internal( settings_info *dest, settings_info *src )
+settings_copy_internal( settings_info *dest, const settings_info *src )
 {
+  if( dest == src ) return;
   settings_free( dest );
+  dest->show_help = src->show_help;
+  dest->show_version = src->show_version;
 
   dest->cocoa = calloc(sizeof(settings_cocoa), 1);
 
@@ -579,10 +593,10 @@ CODE
     } elsif( $type eq 'nsarray' ) {
 	print << "CODE";
   if( src->cocoa && src->cocoa->$name ) {
-    dest->cocoa->$name = [NSMutableArray arrayWithArray:src->cocoa->$name];
+    dest->cocoa->$name = [[NSMutableArray alloc] initWithArray:src->cocoa->$name];
     if( !dest->cocoa->$name ) { settings_free( dest ); }
   } else {
-    dest->cocoa->$name = [NSMutableArray arrayWithCapacity:NUM_RECENT_ITEMS];
+    dest->cocoa->$name = [[NSMutableArray alloc] initWithCapacity:NUM_RECENT_ITEMS];
   }
 CODE
     }
@@ -623,6 +637,104 @@ void settings_copy( settings_info *dest, settings_info *src )
 {
   settings_defaults( dest );
   settings_copy_internal( dest, src );
+}
+
+/* Replace owned values without preference registration or persistence. */
+void
+settings_replace( settings_info *dest, const settings_info *src )
+{
+  settings_copy_internal( dest, src );
+}
+
+int
+settings_equal( const settings_info *a, const settings_info *b )
+{
+  if( a->show_help != b->show_help || a->show_version != b->show_version )
+    return 0;
+CODE
+
+foreach my $name ( sort keys %options ) {
+  my $type = $options{$name}->{type};
+  if( $type eq 'string' ) {
+    print "  if( a->$name != b->$name &&\n";
+    print "      ( !a->$name || !b->$name || strcmp( a->$name, b->$name ) ) ) return 0;\n";
+  } elsif( $type eq 'boolean' or $type eq 'numeric' ) {
+    print "  if( a->$name != b->$name ) return 0;\n";
+  }
+}
+
+print << 'CODE';
+  return 1;
+}
+CODE
+
+# Keep the released core's runtime-settings validation. Native-only fields stay
+# adapter-owned; Cocoa continues using its existing preference application.
+open my $runtime_options, '<', $runtime_options_path or die "Cannot read runtime options: $!";
+my ( %runtime, %peripheral, @dialog_fields );
+while( <$runtime_options> ) {
+  @dialog_fields = () if /^\s*$/;
+  if( /^Postcheck,\s*periph_postcheck/ ) {
+    $peripheral{$_} = 1 for @dialog_fields;
+  }
+  next unless /^(Checkbox|Entry|Combo),[^,]*,\s*(\w+)\s*,[^,]*(?:,\s*([^,\r\n]*))?/;
+  my ( $kind, $field, $values ) = ( $1, $2, $3 );
+  next unless exists $options{$field};
+  push @dialog_fields, $field;
+  $runtime{$field}{kind} = $kind;
+  if( $kind eq 'Combo' ) {
+    for my $value ( split /\|/, $values ) {
+      $value =~ s/^\*//;
+      $runtime{$field}{values}{$value} = 1;
+    }
+  }
+}
+close $runtime_options;
+$runtime{$_}{kind} = 'Entry'
+  for qw(printer_graphics_filename printer_text_filename);
+
+print << 'CODE';
+int
+settings_check_runtime( const settings_info *candidate, int legacy,
+                        int *update_peripherals, int *rom_only )
+{
+  settings_info comparison = *candidate;
+  *update_peripherals = 0;
+CODE
+for my $field ( sort grep { /^rom_/ } keys %options ) {
+  print "  if( ( !candidate->$field || !*candidate->$field ) &&\n";
+  print "      candidate->$field != settings_current.$field ) return 0;\n";
+  print "  comparison.$field = settings_current.$field;\n";
+}
+print << 'CODE';
+  *rom_only = settings_equal( &comparison, &settings_current );
+  comparison.start_machine = settings_current.start_machine;
+CODE
+for my $field ( sort keys %runtime ) {
+  my $kind = $runtime{$field}{kind};
+  my $adapter = $field =~ /^(full_screen|statusbar|autosave_settings)$/;
+  print "  if( legacy ) {\n" if $adapter;
+  if( $kind eq 'Checkbox' ) {
+    print "  if( candidate->$field != settings_current.$field &&\n";
+    print "      candidate->$field != 0 && candidate->$field != 1 ) return 0;\n";
+  } elsif( $kind eq 'Combo' ) {
+    my @values = sort keys %{ $runtime{$field}{values} };
+    my $valid = join ' && ', map { "strcmp( candidate->$field, \"$_\" )" } @values;
+    print "  if( !legacy && candidate->$field && ( $valid ) &&\n";
+    print "      ( !settings_current.$field || strcmp( candidate->$field, settings_current.$field ) ) ) return 0;\n";
+  } elsif( $field =~ /^printer_(graphics|text)_filename$/ ) {
+    print "  if( candidate->$field && !*candidate->$field ) return 0;\n";
+  } elsif( $field eq 'frame_rate' || $field eq 'emulation_speed' ) {
+    print "  if( !legacy && candidate->$field != settings_current.$field && candidate->$field < 1 ) return 0;\n";
+  }
+  if( $peripheral{$field} ) {
+    print "  if( candidate->$field != settings_current.$field ) *update_peripherals = 1;\n";
+  }
+  print "  comparison.$field = settings_current.$field;\n";
+  print "  }\n" if $adapter;
+}
+print << 'CODE';
+  return settings_equal( &comparison, &settings_current );
 }
 
 char **
@@ -964,33 +1076,30 @@ print "}\n";
 print "\n";
 
 print << 'CODE';
-static void
-settings_end( void )
+int
+settings_current_is_owned( void )
 {
-  /* Unset settings, tape, cartidges etc. to prevent confusion */
-  if( settings_current.snapshot ) free( settings_current.snapshot );
-  settings_current.snapshot = NULL;
-  if( settings_current.tape_file ) free( settings_current.tape_file );
-  settings_current.tape_file = NULL;
-  if( settings_current.playback_file ) free( settings_current.playback_file );
-  settings_current.playback_file = NULL;
-  if( settings_current.plus3disk_file ) free( settings_current.plus3disk_file );
-  settings_current.plus3disk_file = NULL;
-  if( settings_current.betadisk_file ) free( settings_current.betadisk_file );
-  settings_current.betadisk_file = NULL;
-  if( settings_current.dck_file ) free( settings_current.dck_file );
-  settings_current.dck_file = NULL;
-  if( settings_current.if2_file ) free( settings_current.if2_file );
-  settings_current.if2_file = NULL;
+  return settings_current_owned;
+}
 
-  if( settings_current.autosave_settings )
-    settings_write_config( &settings_current );
-
+void
+settings_dispose_current( void )
+{
+  if( !settings_current_owned ) return;
+  settings_current_owned = 0;
   settings_free( &settings_current );
 }
 
 void
-settings_register_startup( void )
+settings_end( int save )
+{
+  if( save && settings_current_owned && settings_current.autosave_settings )
+    settings_write_config( &settings_current );
+  settings_dispose_current();
+}
+
+void
+settings_register_startup( void (*end_fn)( void ) )
 {
   /* settings_init not yet managed by the startup manager */
 
@@ -1002,7 +1111,7 @@ settings_register_startup( void )
   };
   startup_manager_register( STARTUP_MANAGER_MODULE_SETTINGS_END, dependencies,
                             ARRAY_SIZE( dependencies ), NULL, NULL,
-                            settings_end );
+                            end_fn );
 }
 
 CODE
