@@ -58,10 +58,11 @@ fuse_host_config_set_diagnostics( fuse_host_config *config,
 }
 
 void
-fuse_engine_set_host_diagnostics( const fuse_host_config *config )
+fuse_engine_set_host_diagnostics( const fuse_host_config *config,
+                                  fuse_host_diagnostic_fn notify, void *context )
 {
-  host_diagnostic = config ? config->diagnostic : NULL;
-  host_diagnostic_context = config ? config->diagnostic_context : NULL;
+  host_diagnostic = config ? config->diagnostic : notify;
+  host_diagnostic_context = config ? config->diagnostic_context : context;
 }
 
 void

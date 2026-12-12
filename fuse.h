@@ -48,7 +48,12 @@ int fuse_main(int argc, char **argv);
 void fuse_abort( void ) GCC_NORETURN;	/* Emergency shutdown */
 
 #ifdef UI_COCOA
+#include "fuse-host.h"
+struct settings_info;
 /* Native compatibility adapter; all calls belong to the emulator worker. */
+fuse_init_result cocoa_prepare_settings_with_diagnostics(
+  const struct settings_info *settings, const fuse_host_resources *resources,
+  fuse_host_diagnostic_fn notify, void *context );
 int cocoa_fuse_init( int argc, char **argv );
 #endif
 

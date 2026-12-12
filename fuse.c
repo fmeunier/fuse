@@ -253,7 +253,8 @@ settings_request_startup_actions( const settings_info *s )
 
 static fuse_init_result
 prepare_host( const fuse_host_config *config, const settings_info *settings,
-              const fuse_host_resources *resources )
+              const fuse_host_resources *resources,
+              fuse_host_diagnostic_fn notify, void *context )
 {
   if( legacy_ownership.phase == LEGACY_CLOSED ) return FUSE_INIT_CLOSED;
   if( legacy_ownership.phase != LEGACY_FRESH ) return FUSE_INIT_BUSY;
@@ -267,7 +268,7 @@ prepare_host( const fuse_host_config *config, const settings_info *settings,
   legacy_ownership.previous_error_function = libspectrum_error_function;
   legacy_ownership.callback_owned = 1;
   fuse_host_begin_resources( resources );
-  fuse_engine_set_host_diagnostics( config );
+  fuse_engine_set_host_diagnostics( config, notify, context );
 
   if( fuse_init( 0, NULL, config, settings, NULL ) || legacy_ownership.resource_failed ) {
     fuse_end();
@@ -281,15 +282,26 @@ fuse_init_result
 fuse_host_prepare( const fuse_host_config *config,
                    const fuse_host_resources *resources )
 {
-  return prepare_host( config, NULL, resources );
+  return prepare_host( config, NULL, resources, NULL, NULL );
 }
 
 fuse_init_result
 fuse_host_prepare_settings( const settings_info *settings,
                             const fuse_host_resources *resources )
 {
-  return prepare_host( NULL, settings, resources );
+  return prepare_host( NULL, settings, resources, NULL, NULL );
 }
+
+#ifdef UI_COCOA
+/* Temporary 1.10.2 bridge; replace with the released bulk diagnostic API. */
+fuse_init_result
+cocoa_prepare_settings_with_diagnostics( const settings_info *settings,
+  const fuse_host_resources *resources, fuse_host_diagnostic_fn notify,
+  void *context )
+{
+  return prepare_host( NULL, settings, resources, notify, notify ? context : NULL );
+}
+#endif
 
 void
 fuse_shutdown( void )
@@ -1526,7 +1538,7 @@ static int fuse_end(void)
     libspectrum_error_function = legacy_ownership.previous_error_function;
     legacy_ownership.previous_error_function = NULL;
   }
-  fuse_engine_set_host_diagnostics( NULL );
+  fuse_engine_set_host_diagnostics( NULL, NULL, NULL );
   fuse_host_end_resources();
   legacy_ownership.phase = LEGACY_CLOSED;
 
