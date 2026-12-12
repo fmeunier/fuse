@@ -62,17 +62,16 @@ cocoajoystickinfo_reset( cocoajoystick_info_t* joystick )
 }
 
 static void
-cocoajoystick_info_init( int* joystick_number,
+cocoajoystick_info_init( int joystick_number,
                          cocoajoystick_info_t* joystick_info )
 {
-  if( *joystick_number ) {
-    if( ( joystick_info->joystick =
-            SDL_JoystickOpen( *joystick_number - 1) ) == NULL ) {
-      return;
-    }
+  /* Saved device numbers are one-based. Keep the preference when a
+     configured controller is disconnected at startup. */
+  if( joystick_number < 1 || joystick_number > SDL_NumJoysticks() ) return;
 
+  joystick_info->joystick = SDL_JoystickOpen( joystick_number - 1 );
+  if( joystick_info->joystick )
     joystick_info->num_axes = SDL_JoystickNumAxes( joystick_info->joystick );
-  }
 }
 
 int
@@ -87,9 +86,9 @@ ui_joystick_init( void )
   cocoajoystickinfo_reset( &cocoajoysticks_info.joystick1 );
   cocoajoystickinfo_reset( &cocoajoysticks_info.joystick2 );
 
-  cocoajoystick_info_init( &settings_current.joy1_number,
+  cocoajoystick_info_init( settings_current.joy1_number,
                            &cocoajoysticks_info.joystick1 );
-  cocoajoystick_info_init( &settings_current.joy2_number,
+  cocoajoystick_info_init( settings_current.joy2_number,
                            &cocoajoysticks_info.joystick2 );
 
   return SDL_NumJoysticks();
@@ -162,7 +161,8 @@ poll_joystick(  int which, cocoajoystick_info_t* joystick_info,
 void
 ui_joystick_poll( void )
 {
-  if( settings_current.joy1_number || settings_current.joy2_number ) {
+  if( cocoajoysticks_info.joystick1.joystick ||
+      cocoajoysticks_info.joystick2.joystick ) {
     SDL_JoystickUpdate();
     if( cocoajoysticks_info.joystick1.joystick != NULL )
       poll_joystick( 0, &cocoajoysticks_info.joystick1,
