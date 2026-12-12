@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #import "EmulationSessionController.h"
+#import "Emulator.h"
 #import "FuseController.h"
 
 #include "fuse.h"
@@ -66,6 +67,9 @@ aqua_verror( ui_error_level severity, const char *message )
 int
 ui_error_specific( ui_error_level severity, const char *message )
 {
+  /* Machine selection reports a terminal failure once, after shutdown. */
+  if( severity == UI_ERROR_ERROR && cocoa_capture_machine_error( message ) )
+    return 0;
   /* Internal tests deliberately exercise error paths and report to stderr. */
   if( !settings_current.unittests && !settings_current.full_screen ) {
     return aqua_verror( severity, message );
