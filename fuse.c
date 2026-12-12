@@ -427,8 +427,7 @@ fuse_dispatch_legacy_batch( void )
 }
 
 #ifdef UI_COCOA
-/* Compatibility turns retain the native worker's pacing and blocking debugger,
-   but use the same complete CPU/event/frame dispatch as the legacy runner. */
+/* Keep native preference and startup handling during host migration. */
 int
 cocoa_fuse_init( int argc, char **argv )
 {
@@ -451,41 +450,6 @@ cocoa_fuse_init( int argc, char **argv )
     return 0;
   }
   return 1;
-}
-
-void
-cocoa_fuse_end( void )
-{
-  fuse_shutdown();
-}
-
-void
-cocoa_fuse_run_frame( void )
-{
-  if( legacy_ownership.phase != LEGACY_READY || fuse_exiting ||
-      fuse_emulation_paused ) return;
-  legacy_ownership.phase = LEGACY_RUNNING;
-  fuse_execution_start();
-  spectrum_frame_dispatch_complete = 0;
-  do {
-    fuse_dispatch_legacy_batch();
-  } while( !fuse_exiting && !fuse_emulation_paused &&
-           !spectrum_frame_dispatch_complete );
-  legacy_ownership.phase = LEGACY_READY;
-}
-
-void
-cocoa_fuse_run_tstates( libspectrum_dword budget )
-{
-  if( legacy_ownership.phase != LEGACY_READY || fuse_exiting ||
-      fuse_emulation_paused || !budget ) return;
-  legacy_ownership.phase = LEGACY_RUNNING;
-  fuse_execution_start();
-  event_timer = 0;
-  event_add( tstates + budget, timer_event );
-  while( !fuse_exiting && !fuse_emulation_paused && !event_timer )
-    fuse_dispatch_legacy_batch();
-  legacy_ownership.phase = LEGACY_READY;
 }
 #endif
 

@@ -50,9 +50,6 @@ void fuse_abort( void ) GCC_NORETURN;	/* Emergency shutdown */
 #ifdef UI_COCOA
 /* Native compatibility adapter; all calls belong to the emulator worker. */
 int cocoa_fuse_init( int argc, char **argv );
-void cocoa_fuse_end( void );
-void cocoa_fuse_run_frame( void );
-void cocoa_fuse_run_tstates( libspectrum_dword budget );
 #endif
 
 extern libspectrum_creator *fuse_creator; /* Creator information for file
